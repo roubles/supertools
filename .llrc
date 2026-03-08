@@ -1,0 +1,605 @@
+# Helper: write copy-to-clipboard script for ll Ctrl-C binding
+# (Using a temp script instead of export -f for zsh compatibility)
+_ll_write_copy_helper() {
+    local helper="/tmp/_ll_copy_to_clipboard.sh"
+    cat > "$helper" <<'SCRIPT'
+#!/bin/sh
+filename="$1"
+dir="$2"
+if [ -n "$filename" ] && [ "$filename" != ".." ]; then
+    printf '%s' "$dir/$filename" | pbcopy
+elif [ "$filename" = ".." ]; then
+    parent=$(cd "$dir/.." 2>/dev/null && pwd || echo "$dir/..")
+    printf '%s' "$parent" | pbcopy
+fi
+SCRIPT
+    chmod +x "$helper"
+}
+_ll_write_copy_helper
+
+alias cdrecent="ll --directory --go"
+alias cdr="cdrecent"
+ll() {
+    # ---------------------------------------------------------
+    # ll - Long List
+    # Double-click to browse. Right-click or Ctrl-G to jump & quit.
+    # ---------------------------------------------------------
+    # DEBUG: Use --debug flag, check /tmp/ll_debug.log
+    # ---------------------------------------------------------
+    
+    # Debug flag - can be set by --debug flag only
+    local DEBUG_MODE=""
+    
+    # 1. Help Function
+    show_usage() {
+        echo "Usage: ll [OPTIONS] [DIRECTORY]"
+        echo ""
+        echo "Options (accepts substrings with --: '--tim', '--time', '--times' all work):"
+        echo "  -t, --tim, --time, --times          Sort by time (Newest first - default)"
+        echo "  -r, --rev, --reverse, --reverses     Reverse current sort order"
+        echo "  -s, --siz, --size, --sizes           Sort by size (Largest first)"
+        echo "  -x, --ext, --extension               Sort by extension"
+        echo "  -d, --dir, --dirs, --directory        Filter: Directories only"
+        echo "  -f, --fil, --file, --files            Filter: Files only"
+        echo "  -l, --path, --paths                  Show full paths"
+        echo "  -g, --go                             Go mode: Enter cd's & quits"
+        echo "  -h, --hel, --help, --helps           Show this help message"
+        echo "  --debug                              Enable debug logging (exact match only)"
+        echo ""
+        echo "Interactive Shortcuts:"
+        echo "  Right/Enter    Enter Directory (Keep Browsing)"
+        echo "  Left Arrow     Go Up Directory"
+        echo "  Enter (File)   Open in Vim"
+        echo "  Ctrl-G         CD to directory & Quit (G = Go)"
+        echo "  Ctrl-C         Copy full path to clipboard"
+        echo "  Ctrl-O         Open in Finder (reveal file)"
+        echo "  Esc            Quit & CD to current browse location"
+        echo ""
+        echo "Filters & Sorting:"
+        echo "  Ctrl-A         Filter: Show All"
+        echo "  Ctrl-D         Filter: Dirs Only"
+        echo "  Ctrl-F         Filter: Files Only"
+        echo "  Ctrl-T         Sort by Time (press again to reverse)"
+        echo "  Ctrl-S         Sort by Size (press again to reverse)"
+        echo "  Ctrl-X         Sort by Extension (press again to reverse)"
+        echo "  Ctrl-R         Toggle Reverse (for current sort)"
+        echo "  Ctrl-L         Toggle Full Path display"
+        echo "  Ctrl-P         Toggle Preview"
+        echo ""
+        echo "Debugging:"
+        echo "  Enable: ll --debug"
+        echo "  View logs: cat /tmp/ll_debug.log"
+    }
+
+    # Default settings
+    local dir="."
+    local sort_flag="-t"      # Default: Sort by Time
+    local reverse_flag=""     # Default: Newest first
+    local filter_mode="all"   # Options: all, files, dirs
+    local show_fullpath=""    # Default: off, toggle with Ctrl-L
+    local go_mode=""          # Default: off, Enter browses into dirs
+    local restore_name=""    # Name of dir to restore cursor to after going up
+
+    # 2. Parse Arguments - Check for --debug first (exact match, no fuzzy)
+    local new_args=()
+    for arg in "$@"; do
+        if [[ "$arg" == "--debug" ]]; then
+            DEBUG_MODE="1"
+        else
+            new_args+=("$arg")
+        fi
+    done
+    set -- "${new_args[@]}"
+    
+    # Initialize debug log if debugging enabled
+    if [[ -n "$DEBUG_MODE" ]]; then
+        {
+            echo "=== LL DEBUG LOG - $(date) ==="
+            echo "[INIT] Debug mode enabled via --debug flag"
+            echo "[INIT] Arguments: $*"
+            echo "[INIT] Working directory: $(pwd)"
+            echo ""
+        } > /tmp/ll_debug.log
+    fi
+    
+    # Continue parsing other arguments (with fuzzy matching)
+    while [[ $# -gt 0 ]]; do
+        [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Processing argument: '$1'" >> /tmp/ll_debug.log
+        case "$1" in
+            # Time: -t, --tim, --time, --times
+            -t|-T|--tim|--time|--times) 
+                sort_flag="-t"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set sort_flag='-t' (time)" >> /tmp/ll_debug.log
+                ;;
+            
+            # Reverse: -r, --rev, --reverse, --reverses
+            -r|-R|--rev|--reve|--rever|--revers|--reverse|--reverses) 
+                reverse_flag="r"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set reverse_flag='r'" >> /tmp/ll_debug.log
+                ;;
+            
+            # Size: -s, --siz, --size, --sizes
+            -s|-S|--siz|--size|--sizes) 
+                sort_flag="-S"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set sort_flag='-S' (size)" >> /tmp/ll_debug.log
+                ;;
+            
+            # Extension: -x, --ext, --extension, --extensions
+            -x|-X|--ext|--exte|--exten|--extens|--extensi|--extensio|--extension|--extensions) 
+                sort_flag="-X"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set sort_flag='-X' (extension)" >> /tmp/ll_debug.log
+                ;;
+            
+            # Dirs: -d, --dir, --dirs, --directory, --directories
+            -d|-D|--dir|--dirs|--dire|--direc|--direct|--directo|--director|--directory|--directories) 
+                filter_mode="dirs"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set filter_mode='dirs'" >> /tmp/ll_debug.log
+                ;;
+            
+            # Files: -f, --fil, --file, --files
+            -f|-F|--fil|--file|--files) 
+                filter_mode="files"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set filter_mode='files'" >> /tmp/ll_debug.log
+                ;;
+            
+            # Full Path: -l, --path, --paths
+            -l|-L|--path|--paths) 
+                show_fullpath="1"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set show_fullpath='1'" >> /tmp/ll_debug.log
+                ;;
+            
+            # Go Mode: -g, --go
+            -g|-G|--go) 
+                go_mode="1"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set go_mode='1'" >> /tmp/ll_debug.log
+                ;;
+            
+            # Help: -h, --hel, --help, --helps
+            -h|--hel|--help|--helps|?) 
+                show_usage
+                return 0
+                ;;
+            
+            # Catch unknown flags starting with -
+            -*) 
+                echo "Unknown option: $1"
+                show_usage
+                return 1
+                ;;
+            
+            # Anything else is treated as the Directory Path
+            *)  
+                dir="$1"
+                [[ -n "$DEBUG_MODE" ]] && echo "[PARSE] Set dir='$1'" >> /tmp/ll_debug.log
+                ;;
+        esac
+        shift
+    done
+
+    dir=$(cd "$dir" 2>/dev/null && pwd || echo "$dir")
+    
+    if [[ -n "$DEBUG_MODE" ]]; then
+        {
+            echo "[INIT] Final settings:"
+            echo "  dir='$dir'"
+            echo "  sort_flag='$sort_flag'"
+            echo "  reverse_flag='$reverse_flag'"
+            echo "  filter_mode='$filter_mode'"
+            echo ""
+        } >> /tmp/ll_debug.log
+    fi
+
+    # 3. The AWK Parser
+    local awk_script='
+    /^total/ {next}
+    {
+        ftype = substr($1, 1, 1)
+        if (filter_mode == "dirs" && ftype != "d") next
+        if (filter_mode == "files" && ftype == "d") next
+        
+        perms = $1
+        sub(/[@+]$/, "", perms)
+        
+        fname=$9
+        for(i=10;i<=NF;i++) fname=fname " " $i
+        pure=fname
+        sub(/ -> .*/, "", pure)
+        display_name = pure
+        if (ftype == "d") display_name = display_name "/"
+        if (fname != pure) display_name = display_name " (symlink)"
+        if (show_fullpath == "1") display_name = dir_path "/" display_name
+        
+        day = $7
+        if (length(day) == 1) day = "0" day
+        printf "%s\t%-10s  %7s  %s %s %5s  %s\n", pure, perms, $5, $6, day, $8, display_name
+    }'
+
+    # 4. The Interactive Loop
+    while true; do
+        [[ -n "$DEBUG_MODE" ]] && echo "[LOOP] === New iteration ===" >> /tmp/ll_debug.log
+        [[ -n "$DEBUG_MODE" ]] && echo "[LOOP] Current dir: $dir" >> /tmp/ll_debug.log
+        
+        # Dynamic Header
+        local sort_name="TIME"
+        local time_order=""
+        local size_order=""
+        
+        if [[ "$sort_flag" == "-t" ]]; then
+            if [[ "$reverse_flag" == "r" ]]; then
+                time_order=" (oldest first)"
+            else
+                time_order=" (newest first)"
+            fi
+        fi
+        
+        if [[ "$sort_flag" == "-S" ]]; then
+            sort_name="SIZE"
+            if [[ "$reverse_flag" == "r" ]]; then
+                size_order=" (smallest first)"
+            else
+                size_order=" (largest first)"
+            fi
+        fi
+        
+        [[ "$sort_flag" == "-X" ]] && sort_name="EXT"
+        
+        local rev_status=""
+        # Only show (Rev) for non-time/non-size sorts, since they have their own indicators
+        if [[ "$sort_flag" == "-X" ]] && [[ "$reverse_flag" == "r" ]]; then
+            rev_status=" (Rev)"
+        fi
+
+        local filter_name="ALL"
+        [[ "$filter_mode" == "dirs" ]] && filter_name="DIRS"
+        [[ "$filter_mode" == "files" ]] && filter_name="FILES"
+        
+        local path_status=""
+        [[ -n "$show_fullpath" ]] && path_status=" | Path: FULL"
+        
+        local go_status=""
+        [[ -n "$go_mode" ]] && go_status=" | GO"
+        
+        local status_line="[ Filter: $filter_name | Sort: $sort_name$time_order$size_order$rev_status$path_status$go_status ]"
+        local help_line="^G: go&quit | ^C: copy path | ^O: Finder | Esc: quit | ^T/S/X: sort | ^A/D/F: filter | ^L: path | ^P: preview"
+
+        local ls_cmd=(command ls -lhA ${sort_flag}${reverse_flag})
+        local selected
+        export LL_DIR="$dir"
+        export DEBUG_MODE
+        
+        if [[ -n "$DEBUG_MODE" ]]; then
+            {
+                echo "[FZF] About to invoke fzf"
+                echo "[FZF] ls_cmd='${ls_cmd[*]}'"
+                echo "[FZF] status_line='$status_line'"
+                echo "[FZF] filter_mode='$filter_mode'"
+            } >> /tmp/ll_debug.log
+        fi
+        
+        # Build listing and compute restore position
+        local listing
+        listing=$(
+            cd "$dir" 2>/dev/null || exit
+            printf "..\t%-10s  %7s  %-12s  %s\n" "drwxr-xr-x" "---" "---" "../"
+            "${ls_cmd[@]}" 2>/dev/null | awk -v filter_mode="$filter_mode" -v show_fullpath="$show_fullpath" -v dir_path="$dir" "$awk_script"
+        )
+        
+        local pos_bind=()
+        if [[ -n "$restore_name" ]]; then
+            local pos_num
+            pos_num=$(echo "$listing" | awk -F'\t' -v target="$restore_name" '$1 == target {print NR; exit}')
+            if [[ -n "$pos_num" ]]; then
+                pos_bind=(--bind "load:pos($pos_num)")
+                [[ -n "$DEBUG_MODE" ]] && echo "[POS] Restoring cursor to '$restore_name' at pos $pos_num" >> /tmp/ll_debug.log
+            else
+                [[ -n "$DEBUG_MODE" ]] && echo "[POS] Could not find '$restore_name' in listing, no pos restore" >> /tmp/ll_debug.log
+            fi
+            restore_name=""
+        fi
+        
+        selected=$(
+            echo "$listing" | \
+            fzf --height 60% --reverse \
+                --header "[$dir] $status_line"$'\n'"$help_line" \
+                --expect=right,left,bspace,ctrl-t,ctrl-r,ctrl-s,ctrl-x,ctrl-d,ctrl-f,ctrl-a,ctrl-g,ctrl-l,ctrl-o,right-click \
+                --bind 'ctrl-p:toggle-preview' \
+                --bind "ctrl-c:execute-silent(/tmp/_ll_copy_to_clipboard.sh {1} \"$dir\")+change-header([$dir] $status_line  ✓ Copied!"$'\n'"$help_line)" \
+                --bind "up:up+change-header([$dir] $status_line"$'\n'"$help_line)" \
+                --bind "down:down+change-header([$dir] $status_line"$'\n'"$help_line)" \
+                "${pos_bind[@]}" \
+                --preview-window=hidden \
+                --delimiter='\t' \
+                --with-nth=2.. \
+                --preview '
+                    cd "$LL_DIR" 2>/dev/null || exit
+                    target={1}
+                    
+                    # Debug: Log selection change
+                    if [ -n "$DEBUG_MODE" ]; then
+                        echo "[SELECTION] User scrolled to: $target" >> /tmp/ll_debug.log
+                    fi
+                    
+                    if [ "$target" == ".." ]; then 
+                        echo "Go up to parent directory"
+                    elif [ -L "$target" ]; then 
+                        readlink "$target"
+                    fi
+                    if [ -d "$target" ]; then
+                        if command -v tree >/dev/null 2>&1; then tree -C -L 2 -a --noreport "$target" 2>/dev/null;
+                        else command ls -lhA --color=always "$target" 2>/dev/null; fi
+                    elif [ -f "$target" ]; then
+                        file "$target"; echo "---"; head -n 50 "$target" 2>/dev/null;
+                    fi
+                '
+        )
+        
+        # DEBUG: Log what we captured
+        if [[ -n "$DEBUG_MODE" ]]; then
+            {
+                echo "[FZF] fzf completed"
+                echo "[FZF] selected output (raw):"
+                echo "$selected"
+                echo "[FZF] ---"
+                echo "[FZF] selected length: ${#selected}"
+            } >> /tmp/ll_debug.log
+        fi
+        
+        # Auto-CD on exit: If user quits (Esc/Ctrl-C), land in current browse directory
+        if [[ -z "$selected" ]]; then
+            [[ -n "$DEBUG_MODE" ]] && echo "[EXIT] Empty selection (user quit), auto-cd to: $dir" >> /tmp/ll_debug.log
+            cd "$dir"
+            break
+        fi
+        
+        local key=$(echo "$selected" | head -1)
+        
+        # DEBUG: Log the key
+        if [[ -n "$DEBUG_MODE" ]]; then
+            {
+                echo "[KEY] Key captured: '$key'"
+                echo "[KEY] Key length: ${#key}"
+                if [[ -z "$key" ]]; then
+                    echo "[KEY] Empty key = default Enter action"
+                fi
+            } >> /tmp/ll_debug.log
+        fi
+        
+        # --- SHORTCUTS ---
+        # Ctrl-O: Open in Finder (reveal file)
+        if [[ "$key" == "ctrl-o" ]]; then
+            local line=$(echo "$selected" | tail -1)
+            local filename=$(echo "$line" | awk -F'\t' '{print $1}')
+            if [[ -n "$filename" && "$filename" != ".." ]]; then
+                local open_path="$dir/$filename"
+                if [[ -d "$open_path" ]]; then
+                    open "$open_path"
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-O pressed: opened folder '$open_path' in Finder" >> /tmp/ll_debug.log
+                else
+                    open -R "$open_path"
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-O pressed: revealed file '$open_path' in Finder" >> /tmp/ll_debug.log
+                fi
+            elif [[ "$filename" == ".." ]]; then
+                open "$dir/.."
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-O pressed: opened parent dir in Finder" >> /tmp/ll_debug.log
+            fi
+            continue
+        fi
+        if [[ "$key" == "ctrl-l" ]]; then
+            if [[ -n "$show_fullpath" ]]; then
+                show_fullpath=""
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-L pressed: full path OFF" >> /tmp/ll_debug.log
+            else
+                show_fullpath="1"
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-L pressed: full path ON" >> /tmp/ll_debug.log
+            fi
+            continue
+        fi
+        if [[ "$key" == "ctrl-a" ]]; then 
+            [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-A pressed: filter_mode -> all" >> /tmp/ll_debug.log
+            filter_mode="all"
+            continue
+        fi
+        if [[ "$key" == "ctrl-d" ]]; then 
+            [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-D pressed: filter_mode -> dirs" >> /tmp/ll_debug.log
+            filter_mode="dirs"
+            continue
+        fi
+        if [[ "$key" == "ctrl-f" ]]; then 
+            [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-F pressed: filter_mode -> files" >> /tmp/ll_debug.log
+            filter_mode="files"
+            continue
+        fi
+        
+        # Smart sort toggles: If already in that mode, reverse it
+        if [[ "$key" == "ctrl-t" ]]; then
+            if [[ "$sort_flag" == "-t" ]]; then
+                # Already in time mode, toggle reverse
+                if [[ "$reverse_flag" == "r" ]]; then 
+                    reverse_flag=""
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-T pressed: already in time mode, reverse OFF" >> /tmp/ll_debug.log
+                else 
+                    reverse_flag="r"
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-T pressed: already in time mode, reverse ON" >> /tmp/ll_debug.log
+                fi
+            else
+                # Switch to time mode
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-T pressed: switch to time mode" >> /tmp/ll_debug.log
+                sort_flag="-t"
+            fi
+            continue
+        fi
+        
+        if [[ "$key" == "ctrl-s" ]]; then
+            if [[ "$sort_flag" == "-S" ]]; then
+                # Already in size mode, toggle reverse
+                if [[ "$reverse_flag" == "r" ]]; then 
+                    reverse_flag=""
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-S pressed: already in size mode, reverse OFF" >> /tmp/ll_debug.log
+                else 
+                    reverse_flag="r"
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-S pressed: already in size mode, reverse ON" >> /tmp/ll_debug.log
+                fi
+            else
+                # Switch to size mode
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-S pressed: switch to size mode" >> /tmp/ll_debug.log
+                sort_flag="-S"
+            fi
+            continue
+        fi
+        
+        if [[ "$key" == "ctrl-x" ]]; then
+            if [[ "$sort_flag" == "-X" ]]; then
+                # Already in ext mode, toggle reverse
+                if [[ "$reverse_flag" == "r" ]]; then 
+                    reverse_flag=""
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-X pressed: already in ext mode, reverse OFF" >> /tmp/ll_debug.log
+                else 
+                    reverse_flag="r"
+                    [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-X pressed: already in ext mode, reverse ON" >> /tmp/ll_debug.log
+                fi
+            else
+                # Switch to ext mode
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-X pressed: switch to ext mode" >> /tmp/ll_debug.log
+                sort_flag="-X"
+            fi
+            continue
+        fi
+        
+        # Ctrl-R: Global reverse toggle (works for any sort mode)
+        if [[ "$key" == "ctrl-r" ]]; then
+            if [[ "$reverse_flag" == "r" ]]; then 
+                reverse_flag=""
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-R pressed: reverse OFF" >> /tmp/ll_debug.log
+            else 
+                reverse_flag="r"
+                [[ -n "$DEBUG_MODE" ]] && echo "[SHORTCUT] Ctrl-R pressed: reverse ON" >> /tmp/ll_debug.log
+            fi
+            continue
+        fi
+
+        # --- NAVIGATION (Arrows) ---
+        if [[ "$key" == "left" ]] || [[ "$key" == "bspace" ]]; then
+            restore_name=$(basename "$dir")
+            local old_dir="$dir"
+            dir=$(cd "$dir/.." 2>/dev/null && pwd || echo "$dir/..")
+            [[ -n "$DEBUG_MODE" ]] && echo "[NAV] Left/Backspace pressed: $old_dir -> $dir (restore_name='$restore_name')" >> /tmp/ll_debug.log
+            continue
+        fi
+
+        local line=$(echo "$selected" | tail -1)
+        local filename=$(echo "$line" | awk -F'\t' '{print $1}')
+        
+        # DEBUG: Log filename extraction
+        if [[ -n "$DEBUG_MODE" ]]; then
+            {
+                echo "[PARSE] Parsing selection"
+                echo "[PARSE] line: '$line'"
+                echo "[PARSE] filename extracted: '$filename'"
+            } >> /tmp/ll_debug.log
+        fi
+        
+        [[ -z "$filename" ]] && continue
+        
+        # Handle ".." special case
+        if [[ "$filename" == ".." ]]; then
+            [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Handling '..' (parent dir)" >> /tmp/ll_debug.log
+            # Ctrl-G or Right-Click on ".." goes up and quits
+            if [[ "$key" == "ctrl-g" ]] || [[ "$key" == "right-click" ]]; then
+                [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Ctrl-G/Right-Click on '..', going up and quitting" >> /tmp/ll_debug.log
+                cd "$dir/.."
+                break
+            fi
+            restore_name=$(basename "$dir")
+            local old_dir="$dir"
+            dir=$(cd "$dir/.." 2>/dev/null && pwd || echo "$dir/..")
+            [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Navigating up: $old_dir -> $dir (restore_name='$restore_name')" >> /tmp/ll_debug.log
+            continue
+        fi
+        
+        local fullpath="$dir/$filename"
+        
+        if [[ -n "$DEBUG_MODE" ]]; then
+            {
+                echo "[ACTION] Processing action on item"
+                echo "[ACTION] fullpath: '$fullpath'"
+                if [[ -e "$fullpath" ]]; then
+                    echo "[ACTION] exists: yes"
+                    if [[ -d "$fullpath" ]]; then
+                        echo "[ACTION] type: directory"
+                    elif [[ -f "$fullpath" ]]; then
+                        echo "[ACTION] type: file"
+                    elif [[ -L "$fullpath" ]]; then
+                        echo "[ACTION] type: symlink -> $(readlink "$fullpath")"
+                    else
+                        echo "[ACTION] type: other"
+                    fi
+                else
+                    echo "[ACTION] exists: NO (ERROR)"
+                fi
+            } >> /tmp/ll_debug.log
+        fi
+
+        # Ctrl-G or Right-Click: CD to directory and quit (G = Go)
+        if [[ "$key" == "ctrl-g" ]] || [[ "$key" == "right-click" ]]; then
+            [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Ctrl-G/Right-Click detected!" >> /tmp/ll_debug.log
+            if [[ -d "$fullpath" ]]; then
+                [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] CD to '$fullpath' and quit" >> /tmp/ll_debug.log
+                cd "$fullpath"
+                break
+            else
+                [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Opening file '$fullpath' in vim and quit" >> /tmp/ll_debug.log
+                # Ctrl-G/Right-Click on file just opens it
+                vim "$fullpath"
+                break
+            fi
+        fi
+
+        # Right Arrow: Navigate INTO (Browse)
+        if [[ "$key" == "right" ]]; then
+            [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Right arrow pressed" >> /tmp/ll_debug.log
+            if [[ -d "$fullpath" ]]; then
+                local old_dir="$dir"
+                dir=$(cd "$fullpath" 2>/dev/null && pwd || echo "$fullpath")
+                [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Browsing into dir: $old_dir -> $dir" >> /tmp/ll_debug.log
+                continue
+            else
+                # Right arrow on file -> Open in Vim (same as Enter)
+                [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Opening file '$fullpath' in vim (right arrow on file)" >> /tmp/ll_debug.log
+                vim "$fullpath"
+                restore_name="$filename"
+                continue
+            fi
+        fi
+        
+        # --- ACTION (Enter Key) ---
+        [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Default Enter action" >> /tmp/ll_debug.log
+        if [[ -d "$fullpath" ]]; then
+            if [[ -n "$go_mode" ]]; then
+                # Go mode: CD to directory and quit
+                [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Go mode: CD to '$fullpath' and quit" >> /tmp/ll_debug.log
+                cd "$fullpath"
+                break
+            fi
+            # Browse mode: navigate into directory
+            local old_dir="$dir"
+            dir=$(cd "$fullpath" 2>/dev/null && pwd || echo "$fullpath")
+            [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Browsing into dir: $old_dir -> $dir" >> /tmp/ll_debug.log
+            continue
+        else
+            # Enter on File -> Vim
+            [[ -n "$DEBUG_MODE" ]] && echo "[ACTION] Opening file '$fullpath' in vim (enter on file)" >> /tmp/ll_debug.log
+            vim "$fullpath"
+            restore_name="$filename"
+            continue
+        fi
+    done
+    
+    if [[ -n "$DEBUG_MODE" ]]; then
+        {
+            echo ""
+            echo "[EXIT] ll function exited normally"
+            echo "[EXIT] Final working directory: $(pwd)"
+            echo "[EXIT] Log location: /tmp/ll_debug.log"
+        } >> /tmp/ll_debug.log
+    fi
+}

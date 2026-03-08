@@ -1,0 +1,175 @@
+gg() {
+    # ---------------------------------------------------------
+    # gg - Super Grep
+    # Live recursive search with file preview and immediate edit
+    # ---------------------------------------------------------
+    
+    # 1. Help Function
+    show_usage() {
+        echo "Usage: gg [OPTIONS] [INITIAL_QUERY]"
+        echo ""
+        echo "Interactive ripgrep with live search and file preview"
+        echo ""
+        echo "Options:"
+        echo "  -h, --help          Show this help message"
+        echo "  -a, --all           Search hidden files and respect .gitignore"
+        echo "  -u, --unrestricted  Search all files (including hidden and ignored)"
+        echo "  -t, --theme THEME   Set bat preview theme (default: Monokai Extended)"
+        echo ""
+        echo "Interactive Shortcuts:"
+        echo "  Type           Live search (updates as you type)"
+        echo "  Enter          Open file at match line in \$EDITOR"
+        echo "  Ctrl-O         Open file in default application"
+        echo "  Ctrl-Y         Copy 'file:line' to clipboard"
+        echo "  Ctrl-P         Toggle preview window"
+        echo "  Ctrl-/         Cycle preview position"
+        echo "  Esc            Quit"
+        echo ""
+        echo "Bat Themes (for better visibility):"
+        echo "  Monokai Extended   High contrast (default, great for dark mode)"
+        echo "  TwoDark            GitHub-like, very readable"
+        echo "  Dracula            Popular dark theme"
+        echo "  OneHalfDark        Subtle, easy on eyes"
+        echo "  ansi               Uses your terminal colors"
+        echo ""
+        echo "  List all themes:   bat --list-themes"
+        echo ""
+        echo "Examples:"
+        echo "  sgrep                       # Start with empty search"
+        echo "  sgrep TODO                  # Start searching for 'TODO'"
+        echo "  sgrep -a database           # Search including hidden files"
+        echo "  sgrep -t Dracula password   # Use Dracula theme"
+        echo "  sgrep -t ansi config        # Use terminal colors"
+    }
+    
+    # 2. Dependency Check
+    if ! command -v rg >/dev/null 2>&1; then
+        echo "Error: 'rg' (ripgrep) is not installed."
+        echo "Install with: brew install ripgrep (macOS) or apt install ripgrep (Linux)"
+        return 1
+    fi
+    
+    if ! command -v fzf >/dev/null 2>&1; then
+        echo "Error: 'fzf' is not installed."
+        echo "Install with: brew install fzf (macOS) or apt install fzf (Linux)"
+        return 1
+    fi
+    
+    # 3. Parse Arguments
+    local rg_flags="--column --line-number --no-heading --color=always --smart-case"
+    local initial_query=""
+    local bat_theme="Monokai Extended"
+    
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -h|--help)
+                show_usage
+                return 0
+                ;;
+            -a|--all)
+                rg_flags="$rg_flags --hidden"
+                shift
+                ;;
+            -u|--unrestricted)
+                rg_flags="$rg_flags --no-ignore --hidden"
+                shift
+                ;;
+            -t|--theme)
+                if [[ -n "$2" ]] && [[ "$2" != -* ]]; then
+                    bat_theme="$2"
+                    shift 2
+                else
+                    echo "Error: --theme requires a theme name"
+                    echo "Run 'bat --list-themes' to see available themes"
+                    return 1
+                fi
+                ;;
+            -*)
+                echo "Unknown option: $1"
+                show_usage
+                return 1
+                ;;
+            *)
+                initial_query="$1"
+                shift
+                ;;
+        esac
+    done
+    
+    # 4. Editor Selection
+    local editor_cmd="${EDITOR:-vim}"
+    local open_cmd
+    
+    case "$editor_cmd" in
+        *code*|*vscode*)
+            open_cmd="$editor_cmd -g '{1}:{2}'"
+            ;;
+        *subl*|*sublime*|*atom*)
+            open_cmd="$editor_cmd '{1}:{2}'"
+            ;;
+        *emacs*|*nano*|*nvim*|*vim*|*)
+            open_cmd="$editor_cmd +{2} '{1}'"
+            ;;
+    esac
+    
+    # 5. Preview Command
+    local preview_cmd
+    if command -v bat >/dev/null 2>&1; then
+        preview_cmd="bat --style=numbers,header --color=always --highlight-line {2} --theme='$bat_theme' '{1}'"
+    else
+        preview_cmd="cat '{1}'"
+    fi
+    
+    # 6. Clipboard Command (cross-platform)
+    local clipboard_cmd
+    if command -v pbcopy >/dev/null 2>&1; then
+        clipboard_cmd="pbcopy"
+    elif command -v xclip >/dev/null 2>&1; then
+        clipboard_cmd="xclip -selection clipboard"
+    elif command -v xsel >/dev/null 2>&1; then
+        clipboard_cmd="xsel --clipboard"
+    else
+        clipboard_cmd="cat"
+    fi
+    
+    # 7. Common file/directory exclusions (Fixed Quotes)
+    local exclude_globs=(
+        '!.git/*'
+        '!node_modules/*'
+        '!dist/*'
+        '!build/*'
+        '!target/*'
+        '!*.min.js'
+        '!*.map'
+        '!package-lock.json'
+        '!yarn.lock'
+        '!*.pyc'
+        '!__pycache__/*'
+        '!.next/*'
+        '!.nuxt/*'
+        '!.cache/*'
+    )
+    
+    for glob in "${exclude_globs[@]}"; do
+        rg_flags="$rg_flags --glob '$glob'"
+    done
+    
+    # 8. The Interactive Search (Fixed Quoting and double-dash)
+    local reload_cmd="rg $rg_flags -- '{q}' 2>/dev/null || true"
+    
+    : | fzf \
+        --ansi \
+        --disabled \
+        --query "$initial_query" \
+        --bind "start:reload:$reload_cmd" \
+        --bind "change:reload:$reload_cmd" \
+        --delimiter : \
+        --header "[ Interactive Grep | Type to search | Enter: Edit in $editor_cmd ]" \
+        --preview "$preview_cmd" \
+        --preview-window 'up,60%,border-bottom,+{2}-5' \
+        --bind "ctrl-p:toggle-preview" \
+        --bind "ctrl-/:change-preview-window(down,60%|right,60%|up,60%|hidden)" \
+        --bind "ctrl-y:execute-silent(printf '%s:%s' '{1}' '{2}' | $clipboard_cmd)+abort" \
+        --bind "ctrl-o:execute-silent(open '{1}' 2>/dev/null || xdg-open '{1}' 2>/dev/null)" \
+        --bind "enter:become($open_cmd)"
+}

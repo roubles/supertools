@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(zsh -c 'source .slsrc 2>&1; echo \"\"---SOURCE OK---\"\"; sls --help 2>&1')",
+      "Bash(/usr/bin/awk ':*)",
+      "Bash(/usr/bin/awk '{:*)",
+      "Bash(/usr/bin/awk '{ x=\"\"a\"\"; if \\(x != \"\"b\"\"\\) print \"\"works\"\" }')",
+      "Bash(/usr/bin/awk -f /tmp/test.awk)"
+    ]
+  }
+}
